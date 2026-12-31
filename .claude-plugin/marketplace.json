@@ -1,0 +1,13 @@
+{
+  "name": "plan-pane-md",
+  "description": "One mod: plan-pane-md, a plan pane that draws Markdown",
+  "owner": {
+    "name": "Alef Arendsen"
+  },
+  "plugins": [
+    {
+      "name": "plan-pane-md",
+      "source": "./"
+    }
+  ]
+}

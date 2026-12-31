@@ -1,0 +1,338 @@
+import { expect, mock, test } from 'claude-code/testing'
+import type { Engine } from 'claude-code/testing'
+import type { On } from 'claude-code'
+
+const PLAN = '/home/user/.claude/plans/test-plan.md'
+const TEXT = `---
+tags: x
+---
+# Plan **one**
+
+1. Do the thing
+   - nested *item*
+2. Then the other
+
+| Column | Type |
+|---|---|
+| \`id\` | uuid |
+
+\`\`\`ts
+const a = 1
+\`\`\``
+
+const SURFACES = ['terminal', 'desktop', 'vscode', 'mobile'] as const
+
+const pane = (isFocused = false) =>
+  ({
+    plugin: 'plan-pane-md',
+    component: 'Pane',
+    requestId: 'plan-md',
+    props: {
+      title: 'Plan (Markdown)',
+      isFocused,
+      bodyColumns: 60,
+      placement: 'dock',
+      scroll: { offset: 0, bodyRows: 30 },
+      view: {},
+    },
+  }) as const
+
+// Stands for the engine beneath the mod: files in memory, and a record of what the mod did.
+async function start(
+  $: Engine,
+  on: On,
+  files: Record<string, string> = { [PLAN]: TEXT },
+  env: Record<string, string> = {},
+) {
+  const disk = new Map(Object.entries(files).map(([path, text]) => [path, { text, mtimeMs: 1000 }]))
+  const prompts: string[] = []
+  const opened: string[] = []
+  const focused: string[] = []
+  const clock = mock.clock(on)
+  mock.env(on, { HOME: '/home/user', ...env })
+  on('session.root', () => ({ value: '/work/project' }))
+  on('session.start', (_, e) => ({ cwd: e.cwd }))
+  on('tool.register', (_, e) => ({ value: { tool: `mcp__plan-pane-md__${e.name}` } }))
+  on('command.register', (_, e) => ({ value: { command: e.name } }))
+  on('fs.stat', (_, e) => {
+    const file = disk.get(e.path)
+    if (!file) return { deny: 'ENOENT' }
+    return { value: { kind: 'file' as const, size: file.text.length, mtimeMs: file.mtimeMs, isLink: false } }
+  })
+  on('fs.read', (_, e) => ({ value: disk.get(e.path)?.text ?? '' }))
+  on('fs.list', (_, e) => ({
+    value: [...disk].flatMap(([path, { text, mtimeMs }]) =>
+      path.startsWith(`${e.path}/`)
+        ? [{ name: path.slice(e.path.length + 1), kind: 'file' as const, size: text.length, mtimeMs, isLink: false }]
+        : [],
+    ),
+  }))
+  on('ui.open', (_, e) => {
+    opened.push(e.id)
+    return { value: { isPlaced: true } }
+  })
+  on('ui.focus', { plugin: '*' }, (_, e) => {
+    focused.push(e.element ?? '')
+    return {}
+  })
+  on('ui.scroll', () => ({}))
+  on('ui.toast', () => ({ value: undefined }))
+  on('prompt.attachment', (_, e) => ({ text: e.text }))
+  on('prompt.submit', (_, e) => {
+    prompts.push(e.text)
+    return { text: e.text }
+  })
+  on('tool.call', () => ({ result: {} }))
+  await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
+  let time = 1000
+  const write = (path: string, text: string) => disk.set(path, { text, mtimeMs: (time += 1000) })
+  return { clock, prompts, opened, focused, write }
+}
+
+const run = ($: Engine, args = '') =>
+  $.command.run({
+    command: 'plan-pane-md',
+    args,
+    origin: { kind: 'composer' },
+    presentation: { isFullscreen: true, columns: 190 },
+  })
+const inPane = { component: 'Pane', requestId: 'plan-md', plugin: 'plan-pane-md' } as const
+const pick = ($: Engine, element: string) => $.ui.focus({ ...inPane, element, origin: { kind: 'person' } })
+
+type Drawing = { findAll: (query: { type: string }) => Promise<{ key: string | undefined; text: string }[]> }
+const drawn = async (ui: Drawing) => (await ui.findAll({ type: 'Markdown' })).map(m => m.text)
+const rows = async (ui: Drawing) =>
+  (await ui.findAll({ type: 'Button' })).map(b => b.key ?? '').filter(key => key.startsWith('row:'))
+const row = async (ui: Drawing, n: number) => (await rows(ui))[n] ?? ''
+const boxKey = async (ui: Drawing) => (await ui.findAll({ type: 'Input' }))[0]?.key ?? ''
+
+test('each block is drawn as Markdown with a button of its own, on every surface', async ($, on) => {
+  await start($, on)
+  await run($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...pane(), surface })
+    expect(await drawn(ui)).toEqual([
+      '# Plan **one**',
+      '1. Do the thing',
+      '- nested *item*',
+      '2. Then the other',
+      '| Column | Type |\n|---|---|\n| `id` | uuid |',
+      '```ts\nconst a = 1\n```',
+    ])
+    expect(await rows(ui)).toHaveLength(6)
+    expect((await ui.findAll({ type: 'Button' })).pop()?.text).toBe('Approve')
+    await ui.unmount()
+  }
+})
+
+test('with nothing loaded, and with an empty file, the pane says so and offers no approval', async ($, on) => {
+  const { write } = await start($, on, {})
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /Nothing to review yet/ })).toBeDefined()
+  write('/work/project/empty.md', '')
+  await run($, 'empty.md')
+  expect(await ui.find({ type: 'Text', text: /empty so far/ })).toBeDefined()
+  expect(await ui.find({ type: 'Button' })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('a comment names the file and the line, and quotes the text', async ($, on) => {
+  const { prompts } = await start($, on)
+  await run($)
+  for (const surface of ['terminal', 'desktop'] as const) {
+    const ui = await $.ui.mount({ ...pane(true), surface })
+    expect(await ui.find({ type: 'Input' })).toBe(undefined)
+    await ui.press({ key: await row(ui, 1) })
+    expect((await ui.find({ type: 'Input' }))?.props.label).toBe('Comment on line 6')
+    await ui.input({ key: await boxKey(ui), text: '  why first? ' })
+    expect(prompts.pop()).toBe(`Comment on ${PLAN}, line 6:\n> 1. Do the thing\n\nwhy first?`)
+    expect(await ui.find({ type: 'Input' })).toBe(undefined)
+    await ui.unmount()
+  }
+})
+
+test('a comment on a table quotes all its lines', async ($, on) => {
+  const { prompts } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 4) })
+  await ui.input({ key: await boxKey(ui), text: 'add a column' })
+  expect(prompts).toEqual([
+    `Comment on ${PLAN}, lines 10-12:\n> | Column | Type |\n> |---|---|\n> | \`id\` | uuid |\n\nadd a column`,
+  ])
+  await ui.unmount()
+})
+
+test('a long block is quoted in part', async ($, on) => {
+  const code = Array.from({ length: 30 }, (_, i) => `line ${i}`)
+  const { prompts } = await start($, on, { '/work/project/a.md': ['```', ...code, '```'].join('\n') })
+  await run($, 'a.md')
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 0) })
+  await ui.input({ key: await boxKey(ui), text: 'shorter' })
+  expect(prompts[0]).toContain('lines 1-32:\n> ```\n> line 0\n')
+  expect(prompts[0]).toContain('> line 18\n> … (12 more lines)\n\nshorter')
+  await ui.unmount()
+})
+
+test('an empty comment closes the box and sends nothing', async ($, on) => {
+  const { prompts } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 0) })
+  await ui.input({ key: await boxKey(ui), text: ' ' })
+  expect(await ui.find({ type: 'Input' })).toBe(undefined)
+  expect(prompts).toEqual([])
+  await ui.unmount()
+})
+
+test('Approve sends its prompt', async ($, on) => {
+  const { prompts } = await start($, on)
+  await run($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...pane(true), surface })
+    await ui.press({ key: 'approve' })
+    await ui.unmount()
+  }
+  expect(prompts).toEqual(SURFACES.map(() => 'On the plan: approved.'))
+})
+
+test('the block with the focus is drawn picked, while the pane has the keyboard', async ($, on) => {
+  await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  const picked = async () => (await ui.findAll({ type: 'Box' })).filter(b => b.props.backgroundColor).map(b => b.text)
+  await pick($, await row(ui, 2))
+  expect(await picked()).toEqual(['›- nested *item*'])
+  await ui.redraw(pane(false).props)
+  expect(await picked()).toEqual([])
+  await ui.unmount()
+})
+
+test('a change to the file shows by itself', async ($, on) => {
+  const { clock, write } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  write(PLAN, '# New')
+  await clock.advance(2000)
+  expect(await drawn(ui)).toEqual(['# New'])
+  await ui.unmount()
+})
+
+test('an open comment box follows its block when lines are added above it', async ($, on) => {
+  const { clock, prompts, write } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 3) })
+  const key = await boxKey(ui)
+  write(PLAN, TEXT.replace('1. Do', 'Intro.\n\n1. Do'))
+  await clock.advance(2000)
+  expect(await boxKey(ui)).toBe(key)
+  expect((await ui.find({ type: 'Input' }))?.props.label).toBe('Comment on line 10')
+  await ui.input({ key, text: 'ok' })
+  expect(prompts).toEqual([`Comment on ${PLAN}, line 10:\n> 2. Then the other\n\nok`])
+  await ui.unmount()
+})
+
+test('a comment on a block that was rewritten quotes what the person picked', async ($, on) => {
+  const { clock, prompts, write } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 3) })
+  write(PLAN, TEXT.replace('Then the other', 'Something else'))
+  await clock.advance(2000)
+  await ui.input({ key: await boxKey(ui), text: 'ok' })
+  expect(prompts).toEqual([`Comment on ${PLAN}, line 8:\n> 2. Then the other\n\nok`])
+  await ui.unmount()
+})
+
+test('plan mode opens the pane on its plan file, also before the file is there', async ($, on) => {
+  const { clock, opened, write } = await start($, on, {})
+  const detail = { reminder: 'full', planFilePath: PLAN, hasPlan: false } as const
+  await $.prompt.attachment({ type: 'plan_mode', text: 'plan mode is on', origin: { kind: 'engine' }, detail })
+  expect(opened).toEqual(['plan-md'])
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /empty so far/ })).toBeDefined()
+  write(PLAN, 'first')
+  await clock.advance(2000)
+  expect(await drawn(ui)).toEqual(['first'])
+  await ui.unmount()
+})
+
+test('a review Claude writes opens the pane; a file elsewhere does not', async ($, on) => {
+  const { opened, write } = await start($, on, {})
+  const save = async (path: string) => {
+    write(path, 'x')
+    await $.tool.call({ tool: 'Write', file_path: path, content: 'x' })
+  }
+  await save('/work/project/notes.md')
+  expect(opened).toEqual([])
+  await save('/work/project/reviews/draft.md')
+  expect(opened).toEqual(['plan-md'])
+})
+
+test('the command and the tool open any path, under either config folder', async ($, on) => {
+  const other = '/home/user/.claude-other'
+  const files = {
+    [`${other}/plans/p.md`]: 'plan',
+    '/home/user/a b.md': 'home',
+    '/work/project/docs/c.md': 'project',
+    '/etc/d.md': 'absolute',
+  }
+  await start($, on, files, { CLAUDE_CONFIG_DIR: other })
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  const open = (path: string) => $.tool.run({ tool: 'mcp__plan-pane-md__open', tool_use_id: 't1', path })
+
+  await run($)
+  expect(await drawn(ui)).toEqual(['plan'])
+  expect(await run($, '~/a b.md')).toMatchObject({ text: 'Showing /home/user/a b.md.' })
+  expect(await drawn(ui)).toEqual(['home'])
+  expect(await run($, '"docs/c.md"')).toMatchObject({ text: 'Showing /work/project/docs/c.md.' })
+  expect(await drawn(ui)).toEqual(['project'])
+  expect(await open('/etc/d.md')).toMatchObject({ result: 'Opened /etc/d.md in the Plan (Markdown) pane.' })
+  expect(await drawn(ui)).toEqual(['absolute'])
+  expect(await open('/etc/none.md')).toMatchObject({ result: 'Could not read /etc/none.md.' })
+  expect(await open(' ')).toMatchObject({ result: 'No path given.' })
+  expect(await drawn(ui)).toEqual(['absolute'])
+  await ui.unmount()
+})
+
+test('a file that is no Markdown shows its lines as they are', async ($, on) => {
+  await start($, on, { '/work/project/a.ts': '# not a heading\n\n  **x**' })
+  await run($, 'a.ts')
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  expect(await drawn(ui)).toEqual([])
+  expect(await ui.find({ type: 'Text', text: '  **x**' })).toBeDefined()
+  expect(await rows(ui)).toHaveLength(2)
+  await ui.unmount()
+})
+
+test('Windows line ends, a byte order mark and control characters do not break the drawing', async ($, on) => {
+  await start($, on, { '/work/project/a.md': '\uFEFF# a\r\n\r\nb \u001B[31mred\u0007\r\n' })
+  await run($, 'a.md')
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...pane(), surface })
+    expect(await drawn(ui)).toEqual(['# a', 'b [31mred'])
+    await ui.unmount()
+  }
+})
+
+test('a file past what the engine draws says where it stops, and Approve stays', async ($, on) => {
+  await start($, on, { '/work/project/a.md': Array.from({ length: 50 }, () => 'x'.repeat(4000)).join('\n\n') })
+  await run($, 'a.md')
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  expect(await rows(ui)).toHaveLength(22)
+  expect(await ui.find({ type: 'Text', text: /goes on from line 45\./ })).toBeDefined()
+  expect(await ui.find({ key: 'approve' })).toBeDefined()
+  await ui.unmount()
+})
+
+test('the pane of another mod is left alone', async ($, on) => {
+  on('ui.render', ($, e) => {
+    const { Text } = $.ui.resolve(e)
+    return <Text>engine</Text>
+  })
+  const ui = await $.ui.mount({ ...pane(), requestId: 'plan', surface: 'terminal' })
+  expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
+  await ui.unmount()
+})

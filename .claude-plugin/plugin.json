@@ -1,0 +1,10 @@
+{
+  "name": "plan-pane-md",
+  "version": "0.1.0",
+  "description": "Shows Claude's current plan, or any file, as formatted Markdown in a pane beside the chat, with a comment on any block. Based on plan-pane by jasonfen.",
+  "author": {
+    "name": "Alef Arendsen"
+  },
+  "license": "MIT",
+  "types": "./types/index.d.ts"
+}

@@ -1,0 +1,50 @@
+# plan-pane-md
+
+A Claude Code mod that shows Claude's current plan, or any file you name, as formatted Markdown in a pane beside the chat. You can comment on any block of it.
+
+It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane) 0.2.0 by **jasonfen**, under the same MIT license (see `LICENSE`). The original draws each line as plain text. This one splits the file into headings, paragraphs, list items, tables, quotes and code fences, and draws each of them as Markdown.
+
+## What it does
+
+- When Claude enters plan mode, the pane opens with the plan file and keeps up with every change to it.
+- A `.md` file that Claude writes to `reviews/` in your project opens in the pane too.
+- `/plan-pane-md` opens the pane on the newest plan or review. `/plan-pane-md <path>` shows any file: absolute, `~/...`, or relative to the project root.
+- Claude can open a file there with the tool `mcp__plan-pane-md__open`.
+
+## Keys
+
+| Key | What it does |
+|---|---|
+| → at the end of the prompt | Moves the keyboard into the pane |
+| ↑ ↓ | Picks the block above or below |
+| → or Enter | Opens the comment box for that block, at the top of the pane |
+| Enter in the box | Sends the comment. An empty comment closes the box |
+| Enter on Approve, the last row | Sends the prompt `On the plan: approved.` |
+| Esc | Takes the keyboard back to the prompt |
+
+A comment reaches Claude as a prompt with the file, the line numbers and the quoted block. It quotes at most 20 lines of a longer block.
+
+## Good to know
+
+- Files that aren't Markdown (`.ts`, `.txt`, `.json`) show line by line as they are, each line with its own button.
+- Horizontal rules and the frontmatter are left out, as in the original.
+- Claude Code draws at most 100,000 characters in a pane. The pane of a longer file says at which line it stops.
+- Plans are read from `$CLAUDE_CONFIG_DIR/plans`, or `~/.claude/plans` without that variable.
+- Turn the original plan-pane off when you use this one: both open on a new plan, and both answer → at the prompt.
+
+## Install
+
+Keep this folder where it is after installing, since Claude Code reads the mod from it:
+
+```
+claude plugin install plan-pane-md --marketplace /path/to/plan-pane-md
+```
+
+## Work on it
+
+```
+claude plugin validate .
+claude plugin test .
+```
+
+After an edit, run `/reload-plugins` in a session that has it installed.
