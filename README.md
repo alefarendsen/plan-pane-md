@@ -18,14 +18,20 @@ It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane
 | → at the end of the prompt | Moves the keyboard into the pane |
 | ↑ ↓ | Picks the block above or below |
 | → or Enter | Opens a comment box right under that block, marked `✻` |
-| Enter in the box | Sends the comment. An empty comment closes the box |
-| Enter on Approve, the last row | Sends the prompt `On the plan <path>: approved.` |
+| Enter in the box | Keeps the comment, to send with the others. An empty one takes it off |
+| d | Asks to delete the block. Again takes that back |
+| ? | Asks Claude to explain the block, at once |
+| s | Sends all comments as one prompt, as the Send button does |
+| Enter on Approve, the last button | Sends the prompt `On the plan <path>: approved.` Not while comments wait to be sent |
 | Esc | Takes the keyboard back to the prompt |
 
-A comment reaches Claude as a prompt with the file, the line numbers and the quoted block. It quotes at most 20 lines of a longer block.
+Comments reach Claude as one prompt with the file, the line numbers and the quoted blocks. Each quotes at most 20 lines of a longer block.
 
 ## Good to know
 
+- Since your last message, `+` marks a new block, `~` an edited one, and a red line one that is gone. Pick an edited block to see how it read before.
+- Claude's answer to a comment shows under its block until you send the next ones. Among several comments Claude answers one with the tool `mcp__plan-pane-md__reply`.
+- Whoever opens a file with `mcp__plan-pane-md__open` can give it a `title` and the words on the Approve button (`approve`). The approval then names those words.
 - A comment you sent stays under its block, its mark growing and shrinking, until Claude has changed that block or finished the turn.
 - The pane stays on the file you opened, also when the session is resumed or moved to the background. Plan mode still takes it over, `/clear` forgets the file, and a rewind brings back the one that was open then.
 - While you type a comment the pane doesn't redraw. Changes to the file show once you send it or leave the box.

@@ -89,7 +89,9 @@ async function start(
     return { value: undefined }
   })
   on('prompt.attachment', (_, e) => ({ text: e.text }))
+  const refuse: { reason: string | null } = { reason: null }
   on('prompt.submit', (_, e) => {
+    if (refuse.reason !== null) return { drop: refuse.reason }
     prompts.push(e.text)
     return { text: e.text }
   })
@@ -100,7 +102,7 @@ async function start(
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
   let time = 1000
   const write = (path: string, text: string) => disk.set(path, { text, mtimeMs: (time += 1000) })
-  return { clock, prompts, opened, focused, toasts, seat, write }
+  return { clock, prompts, opened, focused, toasts, seat, refuse, write }
 }
 
 const run = ($: Engine, args = '') =>
@@ -159,6 +161,7 @@ test('a comment names the file and the line, and quotes the text', async ($, on)
     await ui.press({ key: await row(ui, 1) })
     expect((await ui.find({ type: 'Input' }))?.props.placeholder).toBe('Comment on line 6')
     await ui.input({ key: await boxKey(ui), text: '  why first? ' })
+    await ui.press({ key: 'send' })
     expect(prompts.pop()).toBe(`Comment on ${PLAN}, line 6:\n> 1. Do the thing\n\nwhy first?`)
     expect(await ui.find({ type: 'Input' })).toBe(undefined)
     await ui.unmount()
@@ -171,6 +174,7 @@ test('a comment on a table quotes all its lines', async ($, on) => {
   const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
   await ui.press({ key: await row(ui, 4) })
   await ui.input({ key: await boxKey(ui), text: 'add a column' })
+  await ui.press({ key: 'send' })
   expect(prompts).toEqual([
     `Comment on ${PLAN}, lines 10-12:\n> | Column | Type |\n> |---|---|\n> | \`id\` | uuid |\n\nadd a column`,
   ])
@@ -184,6 +188,7 @@ test('a long block is quoted in part', async ($, on) => {
   const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
   await ui.press({ key: await row(ui, 0) })
   await ui.input({ key: await boxKey(ui), text: 'shorter' })
+  await ui.press({ key: 'send' })
   expect(prompts[0]).toContain('lines 1-32:\n> ```\n> line 0\n')
   expect(prompts[0]).toContain('> line 18\n> … (12 more lines)\n\nshorter')
   await ui.unmount()
@@ -217,7 +222,7 @@ test('the block with the focus is drawn picked, while the pane has the keyboard'
   const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
   const picked = async () => (await ui.findAll({ type: 'Box' })).filter(b => b.props.backgroundColor && b.text.startsWith('›')).map(b => b.text)
   await pick($, await row(ui, 2))
-  expect(await picked()).toEqual(['›•nested *item*'])
+  expect(await picked()).toEqual(['› •nested *item*'])
   await ui.redraw(pane(false).props)
   expect(await picked()).toEqual([])
   await ui.unmount()
@@ -244,6 +249,7 @@ test('an open comment box follows its block when lines are added above it', asyn
   expect(await boxKey(ui)).toBe(key)
   expect((await ui.find({ type: 'Input' }))?.props.placeholder).toBe('Comment on line 10')
   await ui.input({ key, text: 'ok' })
+  await ui.press({ key: 'send' })
   expect(prompts).toEqual([`Comment on ${PLAN}, line 10:\n> 2. Then the other\n\nok`])
   await ui.unmount()
 })
@@ -256,6 +262,7 @@ test('a comment on a block that was rewritten quotes what the person picked', as
   write(PLAN, TEXT.replace('Then the other', 'Something else'))
   await clock.advance(2000)
   await ui.input({ key: await boxKey(ui), text: 'ok' })
+  await ui.press({ key: 'send' })
   expect(prompts).toEqual([`Comment on ${PLAN}, line 8:\n> 2. Then the other\n\nok`])
   await ui.unmount()
 })
@@ -378,6 +385,7 @@ test('the pane stands still while the person types, and the comment has the new 
   await clock.advance(2000)
   expect(await drawn(ui)).toEqual(before)
   await ui.input({ key, text: 'ok' })
+  await ui.press({ key: 'send' })
   expect(prompts).toEqual([`Comment on ${PLAN}, line 10:\n> 2. Then the other\n\nok`])
   expect(await drawn(ui)).toContain('Intro.')
   await ui.unmount()
@@ -425,13 +433,13 @@ test('the open file is kept with the conversation', async ($, on) => {
   })
   await start($, on, { '/work/project/a.md': 'mine' })
   await run($, 'a.md')
-  expect(kept).toEqual([[{ shape: 'file-1', value: '/work/project/a.md' }, 'transcript']])
+  expect(kept).toEqual([[{ shape: 'file-2', value: { path: '/work/project/a.md', title: null, approve: null } }, 'transcript']])
 })
 
 test('a session that comes back with a kept file shows it, not the newest plan', async ($, on) => {
   on('state.get', (_, e, next) =>
     e.plugin === 'plan-pane-md' && e.key === 'file'
-      ? { value: { value: { shape: 'file-1', value: '/work/project/a.md' }, version: 0 } }
+      ? { value: { value: { shape: 'file-2', value: { path: '/work/project/a.md', title: null, approve: null } }, version: 0 } }
       : next(e),
   )
   const { clock } = await start($, on, { [PLAN]: TEXT, '/work/project/a.md': 'mine' })
@@ -462,8 +470,8 @@ test('a write to another plan leaves the open file alone and says so, until the 
   await ui.unmount()
 })
 
-const complete = ($: Engine, turnId: string) =>
-  $.turn.complete({ turnId, answer: 'done', durationMs: 1, isAborted: false, reason: 'answer' })
+const complete = ($: Engine, turnId: string, answer = 'done') =>
+  $.turn.complete({ turnId, answer, durationMs: 1, isAborted: false, reason: 'answer' })
 const PULSING = /^[·✢✳✶✻✽]$/
 
 // Sends a comment on row `n`, as the person does.
@@ -471,6 +479,7 @@ async function comment($: Engine, n: number, text: string) {
   const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
   await ui.press({ key: await row(ui, n) })
   await ui.input({ key: await boxKey(ui), text })
+  await ui.press({ key: 'send' })
   const shows = async (words: string) => (await ui.find({ type: 'Text', text: words })) !== undefined
   return { ui, shows }
 }
@@ -493,7 +502,7 @@ test('a sent comment stays under its block with a pulsing mark, and no toast, un
   await $.turn.start({ text: prompts[0]!, turnId: 't1' })
   await complete($, 'another')
   expect(await shows('why first?')).toBe(true)
-  await complete($, 't1')
+  await complete($, 't1', '')
   expect(await shows('why first?')).toBe(false)
   expect(await mark()).toBe(undefined)
   await ui.unmount()
@@ -563,5 +572,150 @@ test('a table too wide for the pane is left to Markdown', async ($, on) => {
   await run($, 'a.md')
   const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
   expect(await drawn(ui)).toEqual([wide])
+  await ui.unmount()
+})
+
+const reply = ($: Engine, comment: number, text: string) =>
+  $.tool.run({ tool: 'mcp__plan-pane-md__reply', tool_use_id: 'r1', comment, text })
+
+// Puts a comment on row `n` without sending it.
+type Pressed = Drawing & {
+  press: (at: { key: string }) => Promise<unknown>
+  input: (at: { key: string; text: string }) => Promise<unknown>
+}
+async function keep(ui: Pressed, n: number, text: string) {
+  await ui.press({ key: await row(ui, n) })
+  await ui.input({ key: await boxKey(ui), text })
+}
+const says = async (ui: Drawing, words: string) => (await ui.findAll({ type: 'Text' })).some(t => t.text === words)
+
+test('comments wait until they are sent, and go as one prompt in the order of the file', async ($, on) => {
+  const { prompts } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await keep(ui, 3, 'second')
+  await keep(ui, 1, 'first')
+  expect(prompts).toEqual([])
+  expect(await says(ui, 'first (not sent)')).toBe(true)
+  expect((await ui.find({ key: 'send' }))?.text).toBe('Send 2 comments (s)')
+  await ui.press({ key: 'send' })
+  expect(prompts).toHaveLength(1)
+  expect(prompts[0]).toMatch(/^2 comments on .*test-plan\.md:\n\n1\. On line 6:\n> 1\. Do the thing\n\nfirst\n\n2\. On line 8:\n> 2\. Then the other\n\nsecond\n\n/)
+  expect(prompts[0]).toContain('mcp__plan-pane-md__reply')
+  expect(await ui.find({ key: 'send' })).toBe(undefined)
+  expect(await says(ui, 'first')).toBe(true)
+  await ui.unmount()
+})
+
+test('a second comment on a block takes the place of the first, and an empty one takes it off', async ($, on) => {
+  await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await keep(ui, 1, 'one')
+  await ui.press({ key: await row(ui, 1) })
+  expect((await ui.find({ type: 'Input' }))?.props.value).toBe('one')
+  await ui.input({ key: await boxKey(ui), text: 'two' })
+  expect([await says(ui, 'one (not sent)'), await says(ui, 'two (not sent)')]).toEqual([false, true])
+  await keep(ui, 1, '')
+  expect(await ui.find({ key: 'send' })).toBe(undefined)
+  await ui.unmount()
+})
+
+test('Approve refuses while comments wait', async ($, on) => {
+  const { prompts, toasts } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await keep(ui, 1, 'wait')
+  await ui.press({ key: 'approve' })
+  expect(prompts).toEqual([])
+  expect(toasts).toEqual(['Not approved: you have 1 comment to send or take off first'])
+  await ui.unmount()
+})
+
+test('comments that did not go in are kept', async ($, on) => {
+  const { refuse, toasts } = await start($, on)
+  refuse.reason = 'busy'
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await keep(ui, 1, 'precious')
+  await ui.press({ key: 'send' })
+  expect(await says(ui, 'precious (not sent)')).toBe(true)
+  expect(toasts).toEqual(['Not sent: busy'])
+  await ui.unmount()
+})
+
+test('the answer to a single comment shows under its block, until the next one is sent', async ($, on) => {
+  const { prompts } = await start($, on)
+  await run($)
+  const { ui, shows } = await comment($, 1, 'why first?')
+  await $.turn.start({ text: prompts[0]!, turnId: 't1' })
+  await complete($, 't1', 'Because **so**.')
+  expect(await drawn(ui)).toContain('Because **so**.')
+  expect(await shows('why first?')).toBe(true)
+  await keep(ui, 3, 'other')
+  await ui.press({ key: 'send' })
+  expect(await drawn(ui)).not.toContain('Because **so**.')
+  await ui.unmount()
+})
+
+test('a changed block gets no answer under it', async ($, on) => {
+  const { prompts, write } = await start($, on)
+  await run($)
+  const { ui, shows } = await comment($, 3, 'reword')
+  await $.turn.start({ text: prompts[0]!, turnId: 't1' })
+  write(PLAN, TEXT.replace('Then the other', 'Next'))
+  await complete($, 't1', 'Reworded it.')
+  expect(await shows('reword')).toBe(false)
+  expect(await drawn(ui)).not.toContain('Reworded it.')
+  await ui.unmount()
+})
+
+test('Claude answers one of several comments by its number', async ($, on) => {
+  const { prompts } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await keep(ui, 1, 'why?')
+  await keep(ui, 3, 'reword')
+  await ui.press({ key: 'send' })
+  expect(await reply($, 1, 'too early')).toMatchObject({ result: expect.stringContaining('no comment 1') })
+  await $.turn.start({ text: prompts[0]!, turnId: 't1' })
+  expect(await reply($, 1, 'Because.')).toMatchObject({ result: 'The answer shows under the comment.' })
+  expect(await reply($, 3, 'x')).toMatchObject({ result: expect.stringContaining('no comment 3') })
+  await complete($, 't1', 'All done.')
+  expect(await drawn(ui)).toContain('Because.')
+  expect(await drawn(ui)).not.toContain('All done.')
+  expect([await says(ui, 'why?'), await says(ui, 'reword')]).toEqual([true, false])
+  await ui.unmount()
+})
+
+test('what changed since the last prompt is marked, and a picked block shows how it read', async ($, on) => {
+  const { clock, write } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  const next = TEXT.replace('Then the other', 'Then another').replace('   - nested *item*\n', '').replace('# Plan **one**', '# Plan **one**\n\nIntro.')
+  await $.turn.start({ text: 'please change it', turnId: 't1' })
+  expect(await says(ui, '~')).toBe(false)
+  write(PLAN, next)
+  await clock.advance(2000)
+  expect([await says(ui, '+'), await says(ui, '~'), await says(ui, ' − • nested item')]).toEqual([true, true, true])
+  expect(await says(ui, '− 2. Then the other')).toBe(false)
+  await pick($, await row(ui, 3))
+  expect(await says(ui, '− 2. Then the other')).toBe(true)
+  await $.turn.start({ text: 'thanks', turnId: 't2' })
+  expect([await says(ui, '+'), await says(ui, '~')]).toEqual([false, false])
+  await ui.unmount()
+})
+
+test('whoever opens a file may name it and its Approve button', async ($, on) => {
+  const { prompts } = await start($, on)
+  await $.tool.run({ tool: 'mcp__plan-pane-md__open', tool_use_id: 'o1', path: PLAN, title: 'Design\nbrief', approve: 'Save the brief' })
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  expect(await ui.find({ type: 'Text', text: /^Design brief · / })).toBeDefined()
+  expect((await ui.find({ key: 'approve' }))?.text).toBe('Save the brief')
+  await run($)
+  await ui.press({ key: 'approve' })
+  expect(prompts).toEqual([`On the plan ${PLAN}: approved, with the button "Save the brief".`])
+  await $.tool.run({ tool: 'mcp__plan-pane-md__open', tool_use_id: 'o2', path: PLAN })
+  expect((await ui.find({ key: 'approve' }))?.text).toBe('Approve')
   await ui.unmount()
 })
