@@ -44,6 +44,7 @@ Comments reach Claude as one prompt with the file, the line numbers and the quot
 - Horizontal rules and the frontmatter are left out, as in the original.
 - Claude Code draws at most 100,000 characters in a pane. The pane of a longer file says at which line it stops.
 - Plans are read from `$CLAUDE_CONFIG_DIR/plans`, or `~/.claude/plans` without that variable.
+- In plan mode you see the plan twice: in the pane, and in Claude Code's own approval dialog. Approve in the pane sends Claude a message. It does not press Claude Code's own approval, so answer that dialog too.
 - Turn the original plan-pane off when you use this one: both open on a new plan, and both answer → at the prompt.
 
 ## Tested on
