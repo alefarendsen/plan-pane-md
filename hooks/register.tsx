@@ -5,6 +5,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 
 import { locate, split } from './blocks'
 import type { Block } from './blocks'
+import { COLUMN_GAP, heading, item, table } from './layout'
 import { APPROVE, commentKey, focusedBlock, idOf, isCommentKey, neighbour, rowKey } from './pick'
 import type { Cursor, Picked, PlanView, Sent } from '../types'
 
@@ -408,7 +409,7 @@ export const register: Register = on => {
     const boxWidth = e.surface === 'terminal' ? { width: Math.max(20, e.props.bodyColumns - 8) } : { flexGrow: 1, flexShrink: 1 }
     const box =
       c.editing && editing ? (
-        <Box key={noteKey(c.editing.id)} marginY={1} marginLeft={2}>
+        <Box key={noteKey(c.editing.id)} marginLeft={2}>
           <Box width={2} flexShrink={0}>
             <Text color="claude">✻</Text>
           </Box>
@@ -428,6 +429,70 @@ export const register: Register = on => {
     const mark = open.length > 0 ? PULSE[await read($, beat)] : undefined
     const maxIndent = Math.floor(e.props.bodyColumns / 3)
 
+    // The terminal draws Markdown as in a reply. A plan reads better with headings that stand out,
+    // code on a ground of its own and tables without a grid, so there those are drawn by hand.
+    const isTerminal = e.surface === 'terminal'
+    const draw = (b: Block) => {
+      if (b.kind === 'line') return <Text>{b.text}</Text>
+      if (!isTerminal) return <Markdown text={b.text} />
+      const room = e.props.bodyColumns - 3 - Math.min(b.indent, maxIndent)
+      if (b.kind === 'heading') {
+        const { level, words } = heading(b)
+        return (
+          <Box flexDirection="column">
+            <Text bold color={level <= 2 ? 'claude' : undefined}>
+              {words}
+            </Text>
+            {level === 1 ? <Text dimColor>{'─'.repeat(Math.max(1, room))}</Text> : null}
+          </Box>
+        )
+      }
+      if (b.kind === 'code') {
+        return (
+          <Box flexDirection="column" backgroundColor="userMessageBackground" paddingX={1}>
+            <Markdown text={b.text} />
+          </Box>
+        )
+      }
+      const listed = b.kind === 'item' ? item(b) : null
+      if (listed) {
+        return (
+          <Box>
+            <Box width={listed.mark.length + 1} flexShrink={0}>
+              <Text dimColor={!listed.isDone} color={listed.isDone ? 'success' : undefined}>
+                {listed.mark}
+              </Text>
+            </Box>
+            <Box flexDirection="column" flexGrow={1} flexShrink={1}>
+              {listed.body.trim() ? <Markdown text={listed.body} dimColor={listed.isDone} /> : null}
+            </Box>
+          </Box>
+        )
+      }
+      const grid = b.kind === 'table' ? table(b, room) : null
+      if (grid) {
+        const line = (row: string[], isHead: boolean) => (
+          <Box columnGap={COLUMN_GAP}>
+            {row.map((text, i) => (
+              <Box width={grid.widths[i]} flexShrink={0} justifyContent={grid.isRight[i] ? 'flex-end' : 'flex-start'}>
+                {text === '' ? <Text> </Text> : <Markdown text={isHead ? `**${text.replace(/\*\*/g, '')}**` : text} />}
+              </Box>
+            ))}
+          </Box>
+        )
+        return (
+          <Box flexDirection="column">
+            {line(grid.head, true)}
+            <Text dimColor>{grid.widths.map(w => '─'.repeat(w)).join('─'.repeat(COLUMN_GAP))}</Text>
+            <Box flexDirection="column" rowGap={grid.wraps ? 1 : 0}>
+              {grid.rows.map(row => line(row, false))}
+            </Box>
+          </Box>
+        )
+      }
+      return <Markdown text={b.text} />
+    }
+
     return (
       <Box flexDirection="column">
         <Text dimColor>{`${name} · ↑↓ pick a block · → or Enter to comment · Esc back to the prompt`}</Text>
@@ -438,16 +503,16 @@ export const register: Register = on => {
               <Box key={boxKey(b)} flexDirection="column" marginTop={b.gap || b.kind === 'heading' ? 1 : 0}>
                 <Box backgroundColor={isPicked ? 'userMessageBackground' : undefined}>
                   <Box width={2} flexShrink={0}>
-                    <Button key={rowKey(c.turn, b)} plain dimColor label="›" onPress={() => startComment($, b)} />
+                    <Button key={rowKey(c.turn, b)} plain dimColor label={isTerminal && !isPicked ? ' ' : '›'} onPress={() => startComment($, b)} />
                   </Box>
                   <Box flexDirection="column" flexGrow={1} flexShrink={1} marginLeft={Math.min(b.indent, maxIndent)}>
-                    {b.kind === 'line' ? <Text>{b.text}</Text> : <Markdown text={b.text} />}
+                    {draw(b)}
                   </Box>
                 </Box>
                 {open
                   .filter(s => s.block === b)
                   .map(s => (
-                    <Box marginY={1} marginLeft={2}>
+                    <Box marginLeft={2}>
                       <Box width={2} flexShrink={0}>
                         <Text color="claude">{mark}</Text>
                       </Box>

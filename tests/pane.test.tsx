@@ -120,10 +120,10 @@ const rows = async (ui: Drawing) =>
 const row = async (ui: Drawing, n: number) => (await rows(ui))[n] ?? ''
 const boxKey = async (ui: Drawing) => (await ui.findAll({ type: 'Input' }))[0]?.key ?? ''
 
-test('each block is drawn as Markdown with a button of its own, on every surface', async ($, on) => {
+test('each block is drawn as Markdown with a button of its own, on every surface but the terminal', async ($, on) => {
   await start($, on)
   await run($)
-  for (const surface of SURFACES) {
+  for (const surface of ['desktop', 'vscode', 'mobile'] as const) {
     const ui = await $.ui.mount({ ...pane(), surface })
     expect(await drawn(ui)).toEqual([
       '# Plan **one**',
@@ -215,9 +215,9 @@ test('the block with the focus is drawn picked, while the pane has the keyboard'
   await start($, on)
   await run($)
   const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
-  const picked = async () => (await ui.findAll({ type: 'Box' })).filter(b => b.props.backgroundColor).map(b => b.text)
+  const picked = async () => (await ui.findAll({ type: 'Box' })).filter(b => b.props.backgroundColor && b.text.startsWith('›')).map(b => b.text)
   await pick($, await row(ui, 2))
-  expect(await picked()).toEqual(['›- nested *item*'])
+  expect(await picked()).toEqual(['›•nested *item*'])
   await ui.redraw(pane(false).props)
   expect(await picked()).toEqual([])
   await ui.unmount()
@@ -227,9 +227,9 @@ test('a change to the file shows by itself', async ($, on) => {
   const { clock, write } = await start($, on)
   await run($)
   const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
-  write(PLAN, '# New')
+  write(PLAN, 'New')
   await clock.advance(2000)
-  expect(await drawn(ui)).toEqual(['# New'])
+  expect(await drawn(ui)).toEqual(['New'])
   await ui.unmount()
 })
 
@@ -326,7 +326,7 @@ test('Windows line ends, a byte order mark and control characters do not break t
   await run($, 'a.md')
   for (const surface of SURFACES) {
     const ui = await $.ui.mount({ ...pane(), surface })
-    expect(await drawn(ui)).toEqual(['# a', 'b [31mred'])
+    expect(await drawn(ui)).toEqual(surface === 'terminal' ? ['b [31mred'] : ['# a', 'b [31mred'])
     await ui.unmount()
   }
 })
@@ -359,7 +359,7 @@ test('the comment box stands right under its block, on every surface', async ($,
     await ui.press({ key: await row(ui, 1) })
     const box = (await ui.findAll({ type: 'Box' })).filter(b => b.key?.startsWith('block:') && b.text.includes('✻'))
     expect(box).toHaveLength(1)
-    expect(box[0]?.text).toContain('1. Do the thing')
+    expect(box[0]?.text).toContain('Do the thing')
     await ui.input({ key: await boxKey(ui), text: '' })
     await ui.unmount()
   }
@@ -390,9 +390,9 @@ test('a box the person left does not hold the pane back', async ($, on) => {
   await ui.press({ key: await row(ui, 3) })
   await pick($, await boxKey(ui))
   seat.pane = { isFocused: false }
-  write(PLAN, '# New')
+  write(PLAN, 'New')
   await clock.advance(2000)
-  expect(await drawn(ui)).toEqual(['# New'])
+  expect(await drawn(ui)).toEqual(['New'])
   await ui.unmount()
 })
 
@@ -402,7 +402,7 @@ test('a plan of another session never shows by itself; the command brings it', a
   await clock.advance(10_000)
   expect(await ui.find({ type: 'Text', text: /Nothing to review yet/ })).toBeDefined()
   await run($)
-  expect((await drawn(ui))[0]).toBe('# Plan **one**')
+  expect((await drawn(ui))[0]).toBe('Do the thing')
   await ui.unmount()
 })
 
@@ -483,7 +483,7 @@ test('a sent comment stays under its block with a pulsing mark, and no toast, un
   expect(toasts).toEqual([])
   const under = (await ui.findAll({ type: 'Box' })).filter(b => b.key?.startsWith('block:') && b.text.includes('why first?'))
   expect(under).toHaveLength(1)
-  expect(under[0]?.text).toContain('1. Do the thing')
+  expect(under[0]?.text).toContain('Do the thing')
   const seen = new Set<string | undefined>()
   for (let i = 0; i < 10; i++) {
     seen.add(await mark())
@@ -539,5 +539,29 @@ test('a comment no turn takes up goes once the session stays idle', async ($, on
   await $.session.state({ status: 'idle' })
   await clock.advance(3000)
   expect(await shows('never mind')).toBe(false)
+  await ui.unmount()
+})
+
+test('the terminal draws headings, items and tables by hand, and marks only the picked block', async ($, on) => {
+  await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  expect((await ui.find({ type: 'Text', text: 'Plan one' }))?.props.color).toBe('claude')
+  expect(await ui.find({ type: 'Text', text: '•' })).toBeDefined()
+  expect(await drawn(ui)).toEqual([
+    'Do the thing', 'nested *item*', 'Then the other', '**Column**', '**Type**', '`id`', 'uuid', '```ts\nconst a = 1\n```',
+  ])
+  await pick($, await row(ui, 2))
+  const marks = (await ui.findAll({ type: 'Button' })).map(b => b.text)
+  expect(marks).toEqual([' ', ' ', '›', ' ', ' ', ' ', 'Approve'])
+  await ui.unmount()
+})
+
+test('a table too wide for the pane is left to Markdown', async ($, on) => {
+  const wide = `|${' a long name |'.repeat(9)}\n|${'---|'.repeat(9)}`
+  await start($, on, { '/work/project/a.md': wide })
+  await run($, 'a.md')
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  expect(await drawn(ui)).toEqual([wide])
   await ui.unmount()
 })

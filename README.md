@@ -2,7 +2,7 @@
 
 A Claude Code mod that shows Claude's current plan, or any file you name, as formatted Markdown in a pane beside the chat. You can comment on any block of it.
 
-It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane) 0.2.0 by **jasonfen**, under the same MIT license (see `LICENSE`). The original draws each line as plain text. This one splits the file into headings, paragraphs, list items, tables, quotes and code fences, and draws each of them as Markdown.
+It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane) 0.2.0 by **jasonfen**, under the same MIT license (see `LICENSE`). The original draws each line as plain text. This one splits the file into headings, paragraphs, list items, tables, quotes and code fences, and draws each of them as Markdown. In the terminal it draws headings, list items, tables and code itself, to read like a document.
 
 ## What it does
 
