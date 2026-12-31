@@ -48,6 +48,9 @@ async function start(
   const prompts: string[] = []
   const opened: string[] = []
   const focused: string[] = []
+  const toasts: string[] = []
+  // What the engine says of the pane: null while it is closed.
+  const seat: { pane: { isFocused: boolean } | null } = { pane: null }
   const clock = mock.clock(on)
   mock.env(on, { HOME: '/home/user', ...env })
   on('session.root', () => ({ value: '/work/project' }))
@@ -69,14 +72,22 @@ async function start(
   }))
   on('ui.open', (_, e) => {
     opened.push(e.id)
+    seat.pane ??= { isFocused: false }
     return { value: { isPlaced: true } }
   })
   on('ui.focus', { plugin: '*' }, (_, e) => {
     focused.push(e.element ?? '')
     return {}
   })
-  on('ui.scroll', () => ({}))
-  on('ui.toast', () => ({ value: undefined }))
+  // The kit has no window to scroll, so each `$.ui.scroll` fails here, and the mod logs it.
+  on('ui.log', () => ({ value: undefined }))
+  on('ui.panes', () => ({
+    value: seat.pane ? [{ id: 'plan-md', title: 'Plan (Markdown)', isShown: true, isPlaced: true, ...seat.pane }] : [],
+  }))
+  on('ui.toast', (_, e) => {
+    toasts.push(e.text ?? '')
+    return { value: undefined }
+  })
   on('prompt.attachment', (_, e) => ({ text: e.text }))
   on('prompt.submit', (_, e) => {
     prompts.push(e.text)
@@ -86,7 +97,7 @@ async function start(
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
   let time = 1000
   const write = (path: string, text: string) => disk.set(path, { text, mtimeMs: (time += 1000) })
-  return { clock, prompts, opened, focused, write }
+  return { clock, prompts, opened, focused, toasts, seat, write }
 }
 
 const run = ($: Engine, args = '') =>
@@ -143,7 +154,7 @@ test('a comment names the file and the line, and quotes the text', async ($, on)
     const ui = await $.ui.mount({ ...pane(true), surface })
     expect(await ui.find({ type: 'Input' })).toBe(undefined)
     await ui.press({ key: await row(ui, 1) })
-    expect((await ui.find({ type: 'Input' }))?.props.label).toBe('Comment on line 6')
+    expect((await ui.find({ type: 'Input' }))?.props.placeholder).toBe('Comment on line 6')
     await ui.input({ key: await boxKey(ui), text: '  why first? ' })
     expect(prompts.pop()).toBe(`Comment on ${PLAN}, line 6:\n> 1. Do the thing\n\nwhy first?`)
     expect(await ui.find({ type: 'Input' })).toBe(undefined)
@@ -186,7 +197,7 @@ test('an empty comment closes the box and sends nothing', async ($, on) => {
   await ui.unmount()
 })
 
-test('Approve sends its prompt', async ($, on) => {
+test('Approve names the file', async ($, on) => {
   const { prompts } = await start($, on)
   await run($)
   for (const surface of SURFACES) {
@@ -194,7 +205,7 @@ test('Approve sends its prompt', async ($, on) => {
     await ui.press({ key: 'approve' })
     await ui.unmount()
   }
-  expect(prompts).toEqual(SURFACES.map(() => 'On the plan: approved.'))
+  expect(prompts).toEqual(SURFACES.map(() => `On the plan ${PLAN}: approved.`))
 })
 
 test('the block with the focus is drawn picked, while the pane has the keyboard', async ($, on) => {
@@ -228,7 +239,7 @@ test('an open comment box follows its block when lines are added above it', asyn
   write(PLAN, TEXT.replace('1. Do', 'Intro.\n\n1. Do'))
   await clock.advance(2000)
   expect(await boxKey(ui)).toBe(key)
-  expect((await ui.find({ type: 'Input' }))?.props.label).toBe('Comment on line 10')
+  expect((await ui.find({ type: 'Input' }))?.props.placeholder).toBe('Comment on line 10')
   await ui.input({ key, text: 'ok' })
   expect(prompts).toEqual([`Comment on ${PLAN}, line 10:\n> 2. Then the other\n\nok`])
   await ui.unmount()
@@ -334,5 +345,116 @@ test('the pane of another mod is left alone', async ($, on) => {
   })
   const ui = await $.ui.mount({ ...pane(), requestId: 'plan', surface: 'terminal' })
   expect((await ui.find({ type: 'Text' }))?.text).toBe('engine')
+  await ui.unmount()
+})
+
+test('the comment box stands right under its block, on every surface', async ($, on) => {
+  await start($, on)
+  await run($)
+  for (const surface of SURFACES) {
+    const ui = await $.ui.mount({ ...pane(true), surface })
+    await ui.press({ key: await row(ui, 1) })
+    const box = (await ui.findAll({ type: 'Box' })).filter(b => b.key?.startsWith('block:') && b.text.includes('✻'))
+    expect(box).toHaveLength(1)
+    expect(box[0]?.text).toContain('1. Do the thing')
+    await ui.input({ key: await boxKey(ui), text: '' })
+    await ui.unmount()
+  }
+})
+
+test('the pane stands still while the person types, and the comment has the new line number', async ($, on) => {
+  const { clock, prompts, seat, write } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 3) })
+  const key = await boxKey(ui)
+  await pick($, key)
+  seat.pane = { isFocused: true }
+  const before = await drawn(ui)
+  write(PLAN, TEXT.replace('1. Do', 'Intro.\n\n1. Do'))
+  await clock.advance(2000)
+  expect(await drawn(ui)).toEqual(before)
+  await ui.input({ key, text: 'ok' })
+  expect(prompts).toEqual([`Comment on ${PLAN}, line 10:\n> 2. Then the other\n\nok`])
+  expect(await drawn(ui)).toContain('Intro.')
+  await ui.unmount()
+})
+
+test('a box the person left does not hold the pane back', async ($, on) => {
+  const { clock, seat, write } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 3) })
+  await pick($, await boxKey(ui))
+  seat.pane = { isFocused: false }
+  write(PLAN, '# New')
+  await clock.advance(2000)
+  expect(await drawn(ui)).toEqual(['# New'])
+  await ui.unmount()
+})
+
+test('a plan of another session never shows by itself; the command brings it', async ($, on) => {
+  const { clock } = await start($, on)
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  await clock.advance(10_000)
+  expect(await ui.find({ type: 'Text', text: /Nothing to review yet/ })).toBeDefined()
+  await run($)
+  expect((await drawn(ui))[0]).toBe('# Plan **one**')
+  await ui.unmount()
+})
+
+test('the command without a path keeps the open file, whatever plan is newer', async ($, on) => {
+  const { clock, write } = await start($, on, { '/work/project/a.md': 'mine' })
+  await run($, 'a.md')
+  write(PLAN, 'newer')
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  await clock.advance(2000)
+  await run($)
+  expect(await drawn(ui)).toEqual(['mine'])
+  await ui.unmount()
+})
+
+test('the open file is kept with the conversation', async ($, on) => {
+  const kept: unknown[] = []
+  on('state.set', (_, e, next) => {
+    if (e.plugin === 'plan-pane-md' && e.key === 'file') kept.push([e.value, e.lasts])
+    return next(e)
+  })
+  await start($, on, { '/work/project/a.md': 'mine' })
+  await run($, 'a.md')
+  expect(kept).toEqual([[{ shape: 'file-1', value: '/work/project/a.md' }, 'transcript']])
+})
+
+test('a session that comes back with a kept file shows it, not the newest plan', async ($, on) => {
+  on('state.get', (_, e, next) =>
+    e.plugin === 'plan-pane-md' && e.key === 'file'
+      ? { value: { value: { shape: 'file-1', value: '/work/project/a.md' }, version: 0 } }
+      : next(e),
+  )
+  const { clock } = await start($, on, { [PLAN]: TEXT, '/work/project/a.md': 'mine' })
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  await clock.advance(2000)
+  expect(await drawn(ui)).toEqual(['mine'])
+  await ui.unmount()
+})
+
+test('a write to another plan leaves the open file alone and says so, until the pane is closed', async ($, on) => {
+  const { opened, seat, toasts, write } = await start($, on, { '/work/project/a.md': 'mine' })
+  await run($, 'a.md')
+  const ui = await $.ui.mount({ ...pane(), surface: 'terminal' })
+  const review = '/work/project/reviews/draft.md'
+  const save = async () => {
+    write(review, 'draft')
+    await $.tool.call({ tool: 'Write', file_path: review, content: 'draft' })
+  }
+  await save()
+  expect(await drawn(ui)).toEqual(['mine'])
+  expect(opened).toHaveLength(1)
+  expect(toasts).toEqual([`Claude wrote ${review}. To show it: /plan-pane-md ${review}`])
+  seat.pane = null
+  await save()
+  expect(await drawn(ui)).toEqual(['draft'])
+  expect(opened).toHaveLength(2)
+  expect(toasts).toHaveLength(1)
   await ui.unmount()
 })

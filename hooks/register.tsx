@@ -11,8 +11,9 @@ import type { Cursor, Picked, PlanView } from '../types'
 const PLUGIN = 'plan-pane-md'
 const PANE = 'plan-md'
 const TITLE = 'Plan (Markdown)'
-const APPROVAL = 'On the plan: approved.'
 
+// How many lines tall the comment box is.
+const BOX_ROWS = 3
 // A comment quotes at most this many lines of its block.
 const QUOTED_LINES = 20
 // The engine draws the first 100,000 characters of a pane and drops the buttons after them.
@@ -24,6 +25,9 @@ let HOME = ''
 let ROOT = ''
 let DIRS: string[] = []
 
+// The file the pane follows. Kept with the conversation, so that a session that is resumed or
+// moved to the background still shows it; `view` holds the text it had at the last look.
+const file = atom({ plugin: 'plan-pane-md', key: 'file' } as const, null, { shape: 'file-1' })
 const EMPTY: PlanView = { path: null, mtimeMs: 0, text: '' }
 const view = atom({ plugin: 'plan-pane-md', key: 'view' } as const, EMPTY, { shape: 'view-1' })
 const NO_CURSOR: Cursor = { turn: 0, at: null, row: null, editing: null }
@@ -31,6 +35,7 @@ const cursor = atom({ plugin: 'plan-pane-md', key: 'cursor' } as const, NO_CURSO
 
 const watched = (path: string) => path.endsWith('.md') && DIRS.some(dir => path.startsWith(`${dir}/`))
 const boxKey = (block: Block) => `block:${block.id}`
+const noteKey = (id: string) => `note:${id}`
 const place = ({ line, endLine }: Picked | Block) => (line === endLine ? `line ${line}` : `lines ${line}-${endLine}`)
 
 async function findDirs($: Engine) {
@@ -82,8 +87,7 @@ async function focus($: Engine, key: string) {
 }
 
 // Put the file's new text in the view, with the pick and the focus on the block they were on,
-// or on the one that took its place. An open comment box keeps the focus by itself: it is
-// the first element, so nothing shifts it.
+// or on the one that took its place.
 async function keepPlace($: Engine, old: PlanView, next: PlanView) {
   const { at, row } = await read($, cursor)
   const picked = parse(old).blocks.find(b => b.id === row)
@@ -93,10 +97,22 @@ async function keepPlace($: Engine, old: PlanView, next: PlanView) {
   if (now && idOf(at) !== null) await focus($, rowKey(turn, now))
 }
 
-// Put another file in the view, with nothing picked in it.
+// Put another file in the view, with nothing picked in it, and follow it from now on.
 async function replace($: Engine, next: PlanView) {
+  await update($, file, () => next.path, { lasts: 'transcript' })
   await update($, view, () => next)
   await update($, cursor, c => ({ ...NO_CURSOR, turn: c.turn + 1 }))
+}
+
+// The file the pane is on, if any.
+const current = async ($: Engine) => (await read($, file)) ?? (await read($, view)).path
+
+const pane = async ($: Engine) => (await $.ui.panes()).find(p => p.id === PANE)
+
+// Whether the person has the keyboard in a comment box.
+async function isTyping($: Engine): Promise<boolean> {
+  const { at, editing } = await read($, cursor)
+  return editing !== null && isCommentKey(at) && ((await pane($))?.isFocused ?? false)
 }
 
 // Load the file at `path` into the view when it changed since the last look. False when it
@@ -127,10 +143,12 @@ async function newest($: Engine): Promise<string | null> {
   return found[0]?.path ?? null
 }
 
-// Follow the file on show, or the newest plan while there is none.
+// Catch up with the file the pane is on, and with no other: a plan of another session never
+// shows by itself. It waits while the person types a comment. The terminal keeps the focus on
+// the nth element, so rows that shift above the box would take the keyboard out of it.
 async function follow($: Engine) {
-  const path = (await read($, view)).path ?? (await newest($))
-  if (path) await refresh($, path)
+  const path = await current($)
+  if (path && !(await isTyping($))) await refresh($, path)
 }
 
 // Show any file in the pane, and follow it from now on.
@@ -141,21 +159,34 @@ async function show($: Engine, raw: string): Promise<{ path: string; isShown: bo
   return { path, isShown }
 }
 
-// Scroll the pane as little as shows the whole block, or the top of one taller than the pane.
-const reveal = ($: Engine, block: Block) => $.ui.scroll({ to: { key: boxKey(block) }, in: PANE })
+// Scroll the pane as little as shows the whole element, or the top of one taller than the pane.
+// A scroll that fails is logged: the block is picked, and its comment box open, all the same.
+async function reveal($: Engine, key: string) {
+  try {
+    const { deny } = await $.ui.scroll({ to: { key }, in: PANE })
+    if (deny !== undefined) $.ui.log(`no scroll to ${key}: ${deny}`, { to: 'debug' })
+  } catch (error) {
+    $.ui.log(`scroll to ${key} failed: ${String(error)}`, { to: 'debug' })
+  }
+}
 
-// Open a block's comment box and move the keyboard into it.
+// Open the comment box under a block, move the keyboard into it and bring it into view.
 async function startComment($: Engine, { id, line, endLine, source }: Block) {
   await update($, cursor, c => ({ ...c, row: id, editing: { id, line, endLine, source } }))
   await focus($, commentKey(id))
+  await reveal($, noteKey(id))
 }
 
 // Hand the comment to Claude as a prompt, quoting the block it is about.
 async function sendComment($: Engine, value: string) {
   const { editing } = await read($, cursor)
+  await update($, cursor, c => ({ ...c, turn: c.turn + 1, editing: null }))
+  const { path } = await read($, view)
+  if (!editing || !path) return
+  // The pane stood still while the person typed: catch up, for the line numbers.
+  await refresh($, path)
   const cur = await read($, view)
-  const { turn } = await update($, cursor, c => ({ ...c, turn: c.turn + 1, editing: null }))
-  if (!editing || !cur.path) return
+  const { turn } = await read($, cursor)
   const now = locate(parse(cur).blocks, editing)
   if (now) await focus($, rowKey(turn, now))
   const note = value.trim()
@@ -170,8 +201,8 @@ async function sendComment($: Engine, value: string) {
   await $.ui.toast('Comment sent to Claude')
 }
 
-async function approve($: Engine) {
-  await $.prompt.submit({ text: APPROVAL })
+async function approve($: Engine, path: string) {
+  await $.prompt.submit({ text: `On the plan ${path}: approved.` })
   await $.ui.toast('Approval sent to Claude')
 }
 
@@ -211,7 +242,8 @@ export const register: Register = on => {
       const { path, isShown } = await show($, e.args)
       return { text: isShown ? `Showing ${path}.` : `Could not read ${path}.` }
     }
-    await follow($)
+    const path = (await current($)) ?? (await newest($))
+    if (path) await refresh($, path)
     await open($)
 
     return { text: 'Plan (Markdown) pane opened.' }
@@ -228,13 +260,19 @@ export const register: Register = on => {
     return next(e)
   })
 
-  // A write to the file on show updates the pane at once; one to a watched folder opens it too.
+  // A write to the file on show updates the pane at once. One to another file in a watched
+  // folder opens that file, unless the pane is up with a file in it: then a toast names it.
   on('tool.call', { tool: ['Write', 'Edit'] }, async ($, e, next) => {
     const ran = await next(e)
     const path = 'file_path' in e && typeof e.file_path === 'string' ? e.file_path : ''
-    if (path && (watched(path) || path === (await read($, view)).path)) {
-      await refresh($, path)
+    if (!path) return ran
+    const shown = await current($)
+    if (path === shown) {
+      await follow($)
       if (watched(path)) void open($)
+    } else if (watched(path)) {
+      if (shown && (await pane($))) $.ui.toast(`Claude wrote ${path}. To show it: /${PLUGIN} ${path}`, { timeoutMs: 10_000 })
+      else await show($, path)
     }
 
     return ran
@@ -270,7 +308,7 @@ export const register: Register = on => {
     const to = neighbour(parse(await read($, view)).blocks, c, e.key)
     if (!to) return next(e)
     await focus($, to.key)
-    if (to.block) await reveal($, to.block)
+    if (to.block) await reveal($, boxKey(to.block))
     return {}
   })
 
@@ -287,11 +325,12 @@ export const register: Register = on => {
     const { Box, Text, Button, Input, Markdown } = $.ui.resolve(e)
     const cur = await read($, view)
     const c = await read($, cursor)
-    if (!cur.path) {
+    if (cur.path === null) {
       return <Text dimColor>Nothing to review yet. Plans and anything Claude wants your feedback on show here.</Text>
     }
 
-    const name = cur.path.split('/').pop()
+    const { path } = cur
+    const name = path.split('/').pop()
     const { blocks, undrawn } = parse(cur)
     if (blocks.length === 0 && !undrawn) {
       return (
@@ -303,25 +342,31 @@ export const register: Register = on => {
     }
 
     const editing = c.editing ? locate(blocks, c.editing) : undefined
+    // Without a width of its own the terminal cuts pasted text at the edge instead of wrapping it.
+    const boxWidth = e.surface === 'terminal' ? { width: Math.max(20, e.props.bodyColumns - 8) } : { flexGrow: 1, flexShrink: 1 }
     const box =
       c.editing && editing ? (
-        <Input
-          key={commentKey(c.editing.id)}
-          autoFocus
-          label={`Comment on ${place(editing)}`}
-          submitLabel="send"
-          onSubmit={value => sendComment($, value)}
-        />
+        <Box key={noteKey(c.editing.id)} marginY={1} marginLeft={2}>
+          <Box width={2} flexShrink={0}>
+            <Text color="claude">✻</Text>
+          </Box>
+          <Box flexDirection="column" {...boxWidth}>
+            <Input
+              key={commentKey(c.editing.id)}
+              autoFocus
+              rows={BOX_ROWS}
+              placeholder={`Comment on ${place(editing)}`}
+              submitLabel="send"
+              onSubmit={value => sendComment($, value)}
+            />
+          </Box>
+        </Box>
       ) : null
-    // The terminal scrolls the blocks alone, so there the box stays put above them, in sight
-    // whatever the block's height. Elsewhere the whole tree scrolls, and it stands under its block.
-    const isPinned = e.surface === 'terminal'
     const maxIndent = Math.floor(e.props.bodyColumns / 3)
 
     return (
       <Box flexDirection="column">
         <Text dimColor>{`${name} · ↑↓ pick a block · → or Enter to comment · Esc back to the prompt`}</Text>
-        {isPinned ? box : null}
         <Box flexDirection="column" overflowY="scroll">
           {blocks.map(b => {
             const isPicked = b === editing || (e.props.isFocused && c.at === rowKey(c.turn, b))
@@ -335,7 +380,7 @@ export const register: Register = on => {
                     {b.kind === 'line' ? <Text>{b.text}</Text> : <Markdown text={b.text} />}
                   </Box>
                 </Box>
-                {b === editing && !isPinned ? box : null}
+                {b === editing ? box : null}
               </Box>
             )
           })}
@@ -343,7 +388,7 @@ export const register: Register = on => {
             <Text dimColor>{`The file goes on from line ${undrawn.line}. Open it in an editor to read the rest.`}</Text>
           ) : null}
           <Box marginTop={1}>
-            <Button key={APPROVE} variant="primary" onPress={() => approve($)}>
+            <Button key={APPROVE} variant="primary" onPress={() => approve($, path)}>
               Approve
             </Button>
           </Box>

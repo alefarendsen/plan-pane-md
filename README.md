@@ -7,8 +7,8 @@ It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane
 ## What it does
 
 - When Claude enters plan mode, the pane opens with the plan file and keeps up with every change to it.
-- A `.md` file that Claude writes to `reviews/` in your project opens in the pane too.
-- `/plan-pane-md` opens the pane on the newest plan or review. `/plan-pane-md <path>` shows any file: absolute, `~/...`, or relative to the project root.
+- A `.md` file that Claude writes to `reviews/` in your project opens in the pane too. When the pane already shows another file, that file stays and a toast names the new one.
+- `/plan-pane-md` opens the pane on the file it had, or else on the newest plan or review. `/plan-pane-md <path>` shows any file: absolute, `~/...`, or relative to the project root.
 - Claude can open a file there with the tool `mcp__plan-pane-md__open`.
 
 ## Keys
@@ -17,15 +17,17 @@ It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane
 |---|---|
 | → at the end of the prompt | Moves the keyboard into the pane |
 | ↑ ↓ | Picks the block above or below |
-| → or Enter | Opens the comment box for that block, at the top of the pane |
+| → or Enter | Opens a comment box right under that block, marked `✻` |
 | Enter in the box | Sends the comment. An empty comment closes the box |
-| Enter on Approve, the last row | Sends the prompt `On the plan: approved.` |
+| Enter on Approve, the last row | Sends the prompt `On the plan <path>: approved.` |
 | Esc | Takes the keyboard back to the prompt |
 
 A comment reaches Claude as a prompt with the file, the line numbers and the quoted block. It quotes at most 20 lines of a longer block.
 
 ## Good to know
 
+- The pane stays on the file you opened, also when the session is resumed or moved to the background. Plan mode still takes it over, `/clear` forgets the file, and a rewind brings back the one that was open then.
+- While you type a comment the pane doesn't redraw. Changes to the file show once you send it or leave the box.
 - Files that aren't Markdown (`.ts`, `.txt`, `.json`) show line by line as they are, each line with its own button.
 - Horizontal rules and the frontmatter are left out, as in the original.
 - Claude Code draws at most 100,000 characters in a pane. The pane of a longer file says at which line it stops.

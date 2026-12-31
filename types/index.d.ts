@@ -14,6 +14,6 @@ declare module 'claude-code' {
     'mcp__plan-pane-md__open': { path: string }
   }
   interface PluginState {
-    'plan-pane-md': { view: Shaped<PlanView>; cursor: Shaped<Cursor> }
+    'plan-pane-md': { file: Shaped<string | null>; view: Shaped<PlanView>; cursor: Shaped<Cursor> }
   }
 }
