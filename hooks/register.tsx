@@ -6,7 +6,7 @@ import type { EngineInterface as Engine, Register } from 'claude-code'
 import { locate, split } from './blocks'
 import type { Block } from './blocks'
 import { APPROVE, commentKey, focusedBlock, idOf, isCommentKey, neighbour, rowKey } from './pick'
-import type { Cursor, Picked, PlanView } from '../types'
+import type { Cursor, Picked, PlanView, Sent } from '../types'
 
 const PLUGIN = 'plan-pane-md'
 const PANE = 'plan-md'
@@ -18,6 +18,13 @@ const BOX_ROWS = 3
 const QUOTED_LINES = 20
 // The engine draws the first 100,000 characters of a pane and drops the buttons after them.
 const DRAWN_CHARACTERS = 90_000
+
+// The mark beside a comment Claude is on grows and shrinks through these.
+const PULSE = ['·', '✢', '✳', '✶', '✻', '✽', '✻', '✶', '✳', '✢']
+const PULSE_MS = 150
+// How long the session is idle before a comment no turn took up is dropped, such as one taken
+// out of the queue. Between two queued prompts the session may be idle for a moment.
+const IDLE_MS = 2000
 
 // Worked out at session start: the home folder, the project root, and the folders
 // whose Markdown files the pane follows (plan mode's own, and reviews/ in the project).
@@ -32,6 +39,10 @@ const EMPTY: PlanView = { path: null, mtimeMs: 0, text: '' }
 const view = atom({ plugin: 'plan-pane-md', key: 'view' } as const, EMPTY, { shape: 'view-1' })
 const NO_CURSOR: Cursor = { turn: 0, at: null, row: null, editing: null }
 const cursor = atom({ plugin: 'plan-pane-md', key: 'cursor' } as const, NO_CURSOR, { shape: 'cursor-3' })
+// The comments Claude is still on, and the step their mark is at.
+const NONE: Sent[] = []
+const sent = atom({ plugin: 'plan-pane-md', key: 'sent' } as const, NONE, { shape: 'sent-1' })
+const beat = atom({ plugin: 'plan-pane-md', key: 'beat' } as const, 0)
 
 const watched = (path: string) => path.endsWith('.md') && DIRS.some(dir => path.startsWith(`${dir}/`))
 const boxKey = (block: Block) => `block:${block.id}`
@@ -115,6 +126,24 @@ async function isTyping($: Engine): Promise<boolean> {
   return editing !== null && isCommentKey(at) && ((await pane($))?.isFocused ?? false)
 }
 
+// Take the comments off that `isDone` picks.
+async function settle($: Engine, isDone: (s: Sent) => boolean) {
+  if ((await read($, sent)).some(isDone)) await update($, sent, all => all.filter(s => !isDone(s)))
+}
+
+// Move the mark of the open comments on, until there are none.
+let stopPulse: (() => void) | null = null
+function pulse($: Engine) {
+  stopPulse ??= $.clock.every(PULSE_MS, async () => {
+    if ((await read($, sent)).length > 0) {
+      await update($, beat, n => (n + 1) % PULSE.length)
+    } else {
+      stopPulse?.()
+      stopPulse = null
+    }
+  }).cancel
+}
+
 // Load the file at `path` into the view when it changed since the last look. False when it
 // can't be read (not there yet, or no text): the pane then keeps what it shows.
 async function refresh($: Engine, path: string): Promise<boolean> {
@@ -125,8 +154,14 @@ async function refresh($: Engine, path: string): Promise<boolean> {
   const raw = await $.fs.read(path).catch(() => null)
   if (raw === null) return false
   const next = { path, mtimeMs: stat.mtimeMs, text: clean(raw) }
-  if (cur.path === path) await keepPlace($, cur, next)
-  else await replace($, next)
+  if (cur.path !== path) {
+    await replace($, next)
+    return true
+  }
+  await keepPlace($, cur, next)
+  // The block a running turn was asked about reads differently now: that comment is dealt with.
+  const sources = new Set(parse(next).blocks.map(b => b.source))
+  await settle($, s => s.path === path && s.turnId !== null && !sources.has(s.about.source))
   return true
 }
 
@@ -197,8 +232,15 @@ async function sendComment($: Engine, value: string) {
   const lines = about.source.split('\n')
   const quoted = lines.slice(0, QUOTED_LINES).map(l => `> ${l}`.trimEnd())
   if (lines.length > QUOTED_LINES) quoted.push(`> … (${lines.length - QUOTED_LINES} more lines)`)
-  await $.prompt.submit({ text: `Comment on ${cur.path}, ${place(about)}:\n${quoted.join('\n')}\n\n${note}` })
-  await $.ui.toast('Comment sent to Claude')
+  const prompt = `Comment on ${path}, ${place(about)}:\n${quoted.join('\n')}\n\n${note}`
+  const { id, line, endLine, source } = about
+  await update($, sent, all => [...all, { path, about: { id, line, endLine, source }, note, prompt, turnId: null }])
+  pulse($)
+  // The comment stays under its block while Claude is on it, so nothing else says it was sent.
+  const { drop } = await $.prompt.submit({ text: prompt })
+  if (drop === undefined) return
+  await settle($, s => s.prompt === prompt)
+  await $.ui.toast(`Comment not sent: ${drop}`)
 }
 
 async function approve($: Engine, path: string) {
@@ -226,6 +268,8 @@ export const register: Register = on => {
       argumentHint: '[path]',
     })
     $.clock.every(2000, () => follow($))
+    // A reload of the mod may have missed the end of a turn.
+    await settle($, () => true)
 
     return next(e)
   })
@@ -276,6 +320,24 @@ export const register: Register = on => {
     }
 
     return ran
+  })
+
+  // A comment stays under its block until the turn that answers it ends, or changes the block.
+  on('turn.start', async ($, e, next) => {
+    if (e.agentId === undefined && (await read($, sent)).some(s => e.text.includes(s.prompt))) {
+      await update($, sent, all => all.map(s => (e.text.includes(s.prompt) ? { ...s, turnId: e.turnId } : s)))
+    }
+    return next(e)
+  })
+  on('turn.complete', async ($, e, next) => {
+    await settle($, s => s.turnId === e.turnId)
+    return next(e)
+  })
+  let isIdle = true
+  on('session.state', ($, e, next) => {
+    isIdle = e.status === 'idle'
+    if (isIdle) $.clock.after(IDLE_MS, () => (isIdle ? settle($, () => true) : undefined))
+    return next(e)
   })
 
   // Remember which element has the focus, so → knows what to comment on.
@@ -362,6 +424,8 @@ export const register: Register = on => {
           </Box>
         </Box>
       ) : null
+    const open = (await read($, sent)).filter(s => s.path === path).map(s => ({ ...s, block: locate(blocks, s.about) }))
+    const mark = open.length > 0 ? PULSE[await read($, beat)] : undefined
     const maxIndent = Math.floor(e.props.bodyColumns / 3)
 
     return (
@@ -380,6 +444,18 @@ export const register: Register = on => {
                     {b.kind === 'line' ? <Text>{b.text}</Text> : <Markdown text={b.text} />}
                   </Box>
                 </Box>
+                {open
+                  .filter(s => s.block === b)
+                  .map(s => (
+                    <Box marginY={1} marginLeft={2}>
+                      <Box width={2} flexShrink={0}>
+                        <Text color="claude">{mark}</Text>
+                      </Box>
+                      <Box flexDirection="column" {...boxWidth}>
+                        <Text dimColor>{s.note}</Text>
+                      </Box>
+                    </Box>
+                  ))}
                 {b === editing ? box : null}
               </Box>
             )

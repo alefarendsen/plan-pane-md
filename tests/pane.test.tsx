@@ -94,6 +94,9 @@ async function start(
     return { text: e.text }
   })
   on('tool.call', () => ({ result: {} }))
+  on('turn.start', (_, e) => ({ turnId: e.turnId }))
+  on('turn.complete', (_, e) => ({ text: e.answer }))
+  on('session.state', (_, e) => ({ status: e.status }))
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
   let time = 1000
   const write = (path: string, text: string) => disk.set(path, { text, mtimeMs: (time += 1000) })
@@ -456,5 +459,85 @@ test('a write to another plan leaves the open file alone and says so, until the 
   expect(await drawn(ui)).toEqual(['draft'])
   expect(opened).toHaveLength(2)
   expect(toasts).toHaveLength(1)
+  await ui.unmount()
+})
+
+const complete = ($: Engine, turnId: string) =>
+  $.turn.complete({ turnId, answer: 'done', durationMs: 1, isAborted: false, reason: 'answer' })
+const PULSING = /^[·✢✳✶✻✽]$/
+
+// Sends a comment on row `n`, as the person does.
+async function comment($: Engine, n: number, text: string) {
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, n) })
+  await ui.input({ key: await boxKey(ui), text })
+  const shows = async (words: string) => (await ui.find({ type: 'Text', text: words })) !== undefined
+  return { ui, shows }
+}
+
+test('a sent comment stays under its block with a pulsing mark, and no toast, until the turn ends', async ($, on) => {
+  const { clock, prompts, toasts } = await start($, on)
+  await run($)
+  const { ui, shows } = await comment($, 1, 'why first?')
+  const mark = async () => (await ui.find({ type: 'Text', text: PULSING }))?.text
+  expect(toasts).toEqual([])
+  const under = (await ui.findAll({ type: 'Box' })).filter(b => b.key?.startsWith('block:') && b.text.includes('why first?'))
+  expect(under).toHaveLength(1)
+  expect(under[0]?.text).toContain('1. Do the thing')
+  const seen = new Set<string | undefined>()
+  for (let i = 0; i < 10; i++) {
+    seen.add(await mark())
+    await clock.advance(150)
+  }
+  expect(seen.size).toBe(6)
+  await $.turn.start({ text: prompts[0]!, turnId: 't1' })
+  await complete($, 'another')
+  expect(await shows('why first?')).toBe(true)
+  await complete($, 't1')
+  expect(await shows('why first?')).toBe(false)
+  expect(await mark()).toBe(undefined)
+  await ui.unmount()
+})
+
+test('a sent comment goes once its block is changed, not when another one is', async ($, on) => {
+  const { clock, prompts, write } = await start($, on)
+  await run($)
+  const { ui, shows } = await comment($, 3, 'reword')
+  await $.turn.start({ text: prompts[0]!, turnId: 't1' })
+  const other = TEXT.replace('Do the thing', 'Do it')
+  write(PLAN, other)
+  await clock.advance(2000)
+  expect(await shows('reword')).toBe(true)
+  write(PLAN, other.replace('Then the other', 'Next'))
+  await clock.advance(2000)
+  expect(await shows('reword')).toBe(false)
+  await ui.unmount()
+})
+
+test('a comment that waits its turn stays when an earlier one changes the same block', async ($, on) => {
+  const { clock, prompts, write } = await start($, on)
+  await run($)
+  const first = await comment($, 3, 'reword')
+  await first.ui.unmount()
+  const { ui, shows } = await comment($, 3, 'and shorten')
+  await $.turn.start({ text: prompts[0]!, turnId: 't1' })
+  write(PLAN, TEXT.replace('Then the other', 'Next'))
+  await clock.advance(2000)
+  expect([await shows('reword'), await shows('and shorten')]).toEqual([false, true])
+  await ui.unmount()
+})
+
+test('a comment no turn takes up goes once the session stays idle', async ($, on) => {
+  const { clock } = await start($, on)
+  await run($)
+  const { ui, shows } = await comment($, 1, 'never mind')
+  await $.session.state({ status: 'busy' })
+  await $.session.state({ status: 'idle' })
+  await $.session.state({ status: 'busy' })
+  await clock.advance(3000)
+  expect(await shows('never mind')).toBe(true)
+  await $.session.state({ status: 'idle' })
+  await clock.advance(3000)
+  expect(await shows('never mind')).toBe(false)
   await ui.unmount()
 })

@@ -26,6 +26,7 @@ A comment reaches Claude as a prompt with the file, the line numbers and the quo
 
 ## Good to know
 
+- A comment you sent stays under its block, its mark growing and shrinking, until Claude has changed that block or finished the turn.
 - The pane stays on the file you opened, also when the session is resumed or moved to the background. Plan mode still takes it over, `/clear` forgets the file, and a rewind brings back the one that was open then.
 - While you type a comment the pane doesn't redraw. Changes to the file show once you send it or leave the box.
 - Files that aren't Markdown (`.ts`, `.txt`, `.json`) show line by line as they are, each line with its own button.
