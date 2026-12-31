@@ -49,6 +49,8 @@ const NO_CURSOR: Cursor = { turn: 0, at: null, row: null, editing: null }
 const cursor = atom({ plugin: 'plan-pane-md', key: 'cursor' } as const, NO_CURSOR, { shape: 'cursor-3' })
 // The comments not sent yet, kept with the conversation as the file is.
 const NO_DRAFTS: Draft[] = []
+// The file plan mode named last.
+const named = atom({ plugin: 'plan-pane-md', key: 'named' } as const, null, { shape: 'named-1' })
 const drafts = atom({ plugin: 'plan-pane-md', key: 'drafts' } as const, NO_DRAFTS, { shape: 'drafts-1' })
 // The comments Claude is on or has answered, and the step the mark of the first is at.
 const NONE: Sent[] = []
@@ -187,6 +189,7 @@ async function refresh($: Engine, path: string): Promise<boolean> {
   const next = { path, mtimeMs: stat.mtimeMs, text: clean(raw) }
   if (cur.path !== path) {
     await replace($, next)
+    await loadDrafts($, path)
     return true
   }
   await keepPlace($, cur, next)
@@ -246,10 +249,69 @@ async function startComment($: Engine, { id, line, endLine, source }: Block) {
   await reveal($, noteKey(id))
 }
 
+// The comments not sent yet, by file, on disk: also the text still in the box, which is in no
+// value of the session, since writing one draws the pane again.
+const storeKey = (path: string) => `drafts:${path}`
+let saving: Promise<void> = Promise.resolve()
+function save($: Engine, path: string, mine: () => Draft[] | null): Promise<void> {
+  saving = saving.then(async () => {
+    const all = mine()
+    if (all === null) return
+    try {
+      await (all.length ? $.store.set(storeKey(path), all) : $.store.delete(storeKey(path)))
+    } catch (error) {
+      await $.ui.toast(`Comments are not saved for when you leave this session: ${String(error)}`)
+    }
+  })
+  return saving
+}
+
+// Change the comments on a file that wait to be sent, here and on disk.
+async function changeDrafts($: Engine, path: string, change: (mine: Draft[]) => Draft[]) {
+  const all = await update($, drafts, all => [...all.filter(d => d.path !== path), ...change(all.filter(d => d.path === path))])
+  await save($, path, () => all.filter(d => d.path === path))
+}
+
+// Bring back the comments on a file from disk. Those made before they were kept there stay.
+async function loadDrafts($: Engine, path: string) {
+  await saving
+  const kept = (await $.store.get(storeKey(path)).catch(() => undefined)) as Draft[] | undefined
+  if (Array.isArray(kept)) await update($, drafts, all => [...all.filter(d => d.path !== path), ...kept])
+  else {
+    const mine = (await read($, drafts)).filter(d => d.path === path)
+    if (mine.length) await save($, path, () => mine)
+  }
+}
+
+const withNote = (mine: Draft[], blocks: Block[], block: Block, draft: Draft) => [
+  ...mine.filter(d => locate(blocks, d.about) !== block),
+  ...(draft.note ? [draft] : []),
+]
+
+// Save what stands in the open box, on disk only: drawing it again would disturb the typing.
+// While one save runs, only the last text waits.
+let typed: Draft[] | null = null
+async function keepTyped($: Engine, value: string) {
+  const { editing } = await read($, cursor)
+  const { path, ...rest } = await read($, view)
+  const { blocks } = parse({ path, ...rest })
+  const block = editing && locate(blocks, editing)
+  if (!path || !block) return
+  const mine = (await read($, drafts)).filter(d => d.path === path)
+  const isWaiting = typed !== null
+  typed = withNote(mine, blocks, block, { path, about: editing, note: value.trim() })
+  if (isWaiting) return
+  await save($, path, () => {
+    const last = typed
+    typed = null
+    return last
+  })
+}
+
 // Put the comment on a block among those to send, in place of the one it had. An empty one takes it off.
 async function setDraft($: Engine, path: string, blocks: Block[], block: Block, note: string, about = picked(block)) {
-  const others = (all: Draft[]) => all.filter(d => d.path !== path || locate(blocks, d.about) !== block)
-  await update($, drafts, all => [...others(all), ...(note ? [{ path, about, note }] : [])], { lasts: 'transcript' })
+  typed = null
+  await changeDrafts($, path, mine => withNote(mine, blocks, block, { path, about, note }))
   if (note) await settle($, s => !isOpen(s) && s.path === path && locate(blocks, s.about) === block)
 }
 
@@ -305,12 +367,12 @@ async function sendDrafts($: Engine) {
       return { about: now?.source === about.source ? picked(now) : about, note }
     })
     .sort((a, b) => a.about.line - b.about.line)
-  await update($, drafts, all => all.filter(d => d.path !== path), { lasts: 'transcript' })
+  await changeDrafts($, path, () => [])
   // The Send button goes, so the focus can't stay on it.
   const { at, row, turn } = await update($, cursor, c => ({ ...c, turn: c.turn + 1 }))
   const block = blocks.find(b => b.id === row) ?? blocks[0]
   if (at !== null && block) await focus($, rowKey(turn, block))
-  if (!(await submit($, path, comments))) await update($, drafts, all => [...mine, ...all], { lasts: 'transcript' })
+  if (!(await submit($, path, comments))) await changeDrafts($, path, all => [...mine, ...all])
 }
 
 async function approve($: Engine) {
@@ -370,6 +432,8 @@ export const register: Register = on => {
       argumentHint: '[path]',
     })
     $.clock.every(2000, () => follow($))
+    const { path } = await read($, view)
+    if (path) await loadDrafts($, path)
     // A reload of the mod may have missed the end of a turn.
     await settle($, isOpen)
 
@@ -405,10 +469,12 @@ export const register: Register = on => {
     return { text: 'Plan (Markdown) pane opened.' }
   })
 
-  // Plan mode names the plan file on its reminders: follow it and show the pane.
+  // Plan mode names its plan file on a reminder that comes back every few steps. The first one shows
+  // the plan. The later ones leave the pane on what the person opened since.
   on('prompt.attachment', { type: ['plan_mode', 'plan_mode_reentry', 'plan_mode_exit'] }, async ($, e, next) => {
     const path = e.detail?.planFilePath
-    if (path) {
+    if (path && path !== (await read($, named))) {
+      await update($, named, () => path, { lasts: 'transcript' })
       if (!(await refresh($, path))) await replace($, { path, mtimeMs: 0, text: '' })
       void open($)
     }
@@ -575,6 +641,7 @@ export const register: Register = on => {
               placeholder={`Comment on ${place(editing)}`}
               value={had && had !== DELETE ? had : undefined}
               submitLabel="keep"
+              onInput={value => void keepTyped($, value)}
               onSubmit={value => keepComment($, value)}
             />
           </Box>
@@ -591,9 +658,7 @@ export const register: Register = on => {
     const underBlock = (sign: string | undefined, isSaid: boolean, note: string, rest?: string) => (
       <Box marginLeft={3}>
         <Box width={2} flexShrink={0}>
-          <Text color="claude" dimColor={!isSaid}>
-            {sign}
-          </Text>
+          <Text color="claude">{sign}</Text>
         </Box>
         <Box flexDirection="column" {...boxWidth}>
           <Text dimColor={isSaid}>{note}</Text>

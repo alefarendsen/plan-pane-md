@@ -31,6 +31,7 @@ declare module 'claude-code' {
       view: Shaped<PlanView>
       base: Shaped<PlanView>
       cursor: Shaped<Cursor>
+      named: Shaped<string | null>
       drafts: Shaped<Draft[]>
       sent: Shaped<Sent[]>
       beat: number

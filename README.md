@@ -37,7 +37,8 @@ Comments reach Claude as one prompt with the file, the line numbers and the quot
 - Claude's answer to a comment shows under its block until you send the next ones. Among several comments Claude answers one with the tool `mcp__plan-pane-md__reply`.
 - Whoever opens a file with `mcp__plan-pane-md__open` can give it a `title` and the words on the Approve button (`approve`). The approval then names those words.
 - A comment you sent stays under its block, its mark growing and shrinking, until Claude has changed that block or finished the turn.
-- The pane stays on the file you opened, also when the session is resumed or moved to the background. Plan mode still takes it over, `/clear` forgets the file, and a rewind brings back the one that was open then.
+- The pane stays on the file you opened, also when the session is resumed or moved to the background. A new plan in plan mode still takes it over, `/clear` forgets the file, and a rewind brings back the one that was open then.
+- Comments you have not sent are kept with the file as you type them, on disk, so they are still there when you leave the session and come back. Text you left in the box comes back as a comment that is not sent.
 - While you type a comment the pane doesn't redraw. Changes to the file show once you send it or leave the box.
 - Files that aren't Markdown (`.ts`, `.txt`, `.json`) show line by line as they are, each line with its own button.
 - Horizontal rules and the frontmatter are left out, as in the original.

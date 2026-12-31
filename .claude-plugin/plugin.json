@@ -1,6 +1,6 @@
 {
   "name": "plan-pane-md",
-  "version": "0.5.1",
+  "version": "0.5.2",
   "description": "Shows Claude's current plan, or any file, as formatted Markdown in a pane beside the chat, with a comment on any block. Based on plan-pane by jasonfen.",
   "author": {
     "name": "Alef Arendsen"

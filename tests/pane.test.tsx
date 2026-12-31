@@ -43,6 +43,7 @@ async function start(
   on: On,
   files: Record<string, string> = { [PLAN]: TEXT },
   env: Record<string, string> = {},
+  stored: Record<string, unknown> | null = {},
 ) {
   const disk = new Map(Object.entries(files).map(([path, text]) => [path, { text, mtimeMs: 1000 }]))
   const prompts: string[] = []
@@ -52,6 +53,7 @@ async function start(
   // What the engine says of the pane: null while it is closed.
   const seat: { pane: { isFocused: boolean } | null } = { pane: null }
   const clock = mock.clock(on)
+  if (stored) mock.store(on, stored)
   mock.env(on, { HOME: '/home/user', ...env })
   on('session.root', () => ({ value: '/work/project' }))
   on('session.start', (_, e) => ({ cwd: e.cwd }))
@@ -717,5 +719,62 @@ test('whoever opens a file may name it and its Approve button', async ($, on) =>
   expect(prompts).toEqual([`On the plan ${PLAN}: approved, with the button "Save the brief".`])
   await $.tool.run({ tool: 'mcp__plan-pane-md__open', tool_use_id: 'o2', path: PLAN })
   expect((await ui.find({ key: 'approve' }))?.text).toBe('Approve')
+  await ui.unmount()
+})
+
+const DRAFTS = `drafts:${PLAN}`
+
+test('a comment is on disk as it is typed, and gone from it once sent or taken off', async ($, on) => {
+  const saved = new Map<string, unknown>()
+  on('store.get', (_, e) => ({ value: saved.get(e.key) }))
+  on('store.set', (_, e) => {
+    saved.set(e.key, e.value)
+    return { value: undefined }
+  })
+  on('store.delete', (_, e) => {
+    saved.delete(e.key)
+    return { value: undefined }
+  })
+  const notes = () => (saved.get(DRAFTS) as { note: string }[] | undefined)?.map(d => d.note)
+  await start($, on, undefined, undefined, null)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: await row(ui, 1) })
+  for (const text of ['h', 'ha', 'half']) await ui.input({ key: await boxKey(ui), text, kind: 'change' })
+  expect(notes()).toEqual(['half'])
+  expect(await says(ui, 'half (not sent)')).toBe(false)
+  await ui.input({ key: await boxKey(ui), text: 'half a comment' })
+  await keep(ui, 2, 'another')
+  expect(notes()).toEqual(['half a comment', 'another'])
+  await keep(ui, 2, '')
+  expect(notes()).toEqual(['half a comment'])
+  await ui.press({ key: 'send' })
+  expect(saved.size).toBe(0)
+  await ui.unmount()
+})
+
+test('a session that opens the file finds the comments left on it', async ($, on) => {
+  const about = { id: 'x', line: 6, endLine: 6, source: '1. Do the thing' }
+  const { prompts } = await start($, on, undefined, undefined, { [DRAFTS]: [{ path: PLAN, about, note: 'left here' }] })
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  expect(await says(ui, 'left here (not sent)')).toBe(true)
+  await ui.press({ key: 'send' })
+  expect(prompts[0]).toContain('left here')
+  await ui.unmount()
+})
+
+test('a reminder of a plan that was shown before leaves the pane on the file opened since', async ($, on) => {
+  const other = '/work/project/brief.md'
+  await start($, on, { [PLAN]: TEXT, [other]: '# Brief' })
+  const remind = (planFilePath: string) =>
+    $.prompt.attachment({ type: 'plan_mode', text: 'x', detail: { planFilePath } } as Parameters<typeof $.prompt.attachment>[0])
+  const shows = async (ui: Drawing, name: string) => (await ui.findAll({ type: 'Text' })).some(t => t.text.startsWith(`${name} · `))
+  await remind(PLAN)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  expect(await shows(ui, 'test-plan.md')).toBe(true)
+  await run($, other)
+  await remind(PLAN)
+  expect(await shows(ui, 'brief.md')).toBe(true)
   await ui.unmount()
 })
