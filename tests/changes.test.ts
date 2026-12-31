@@ -27,6 +27,11 @@ test('a block is new, edited or gone', () => {
   expect(changes(p('a', 'b'), 'a')).toEqual({ changed: {}, gone: { end: ['b'] } })
 })
 
+test('an item that only got another number is no change', () => {
+  expect(changes('1. a\n2. b\n3. c\n4. d', '1. a\n2. c\n3. d')).toEqual({ changed: {}, gone: { '2. c': ['2. b'] } })
+  expect(changes('1. a\n2. b', '1. a\n3. b')).toEqual({ changed: {}, gone: {} })
+})
+
 test('among several changes an edit is told by the words it shares', () => {
   const old = p('a', 'ship it on friday', 'old news', 'z')
   const now = p('a', 'something else', 'ship it on monday', 'z')

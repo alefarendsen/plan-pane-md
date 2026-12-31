@@ -4,6 +4,10 @@ A Claude Code mod that shows Claude's current plan, or any file you name, as for
 
 It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane) 0.2.0 by **jasonfen**, under the same MIT license (see `LICENSE`). The original draws each line as plain text. This one splits the file into headings, paragraphs, list items, tables, quotes and code fences, and draws each of them as Markdown. In the terminal it draws headings, list items, tables and code itself, to read like a document.
 
+| Comment on several blocks | See what Claude changed and answered |
+|---|---|
+| ![The pane with three comments that are not sent yet](docs/before.png) | ![The same plan after Claude's changes, with its answer under the question](docs/after.png) |
+
 ## What it does
 
 - When Claude enters plan mode, the pane opens with the plan file and keeps up with every change to it.
@@ -29,7 +33,7 @@ Comments reach Claude as one prompt with the file, the line numbers and the quot
 
 ## Good to know
 
-- Since your last message, `+` marks a new block, `~` an edited one, and a red line one that is gone. Pick an edited block to see how it read before.
+- Since your last message, `+` marks a new block, `~` an edited one, and a grey line with `−` one that is gone. Pick an edited block to see how it read before.
 - Claude's answer to a comment shows under its block until you send the next ones. Among several comments Claude answers one with the tool `mcp__plan-pane-md__reply`.
 - Whoever opens a file with `mcp__plan-pane-md__open` can give it a `title` and the words on the Approve button (`approve`). The approval then names those words.
 - A comment you sent stays under its block, its mark growing and shrinking, until Claude has changed that block or finished the turn.
@@ -40,6 +44,10 @@ Comments reach Claude as one prompt with the file, the line numbers and the quot
 - Claude Code draws at most 100,000 characters in a pane. The pane of a longer file says at which line it stops.
 - Plans are read from `$CLAUDE_CONFIG_DIR/plans`, or `~/.claude/plans` without that variable.
 - Turn the original plan-pane off when you use this one: both open on a new plan, and both answer → at the prompt.
+
+## Tested on
+
+The terminal on macOS, with Claude Code 2.1.358. The desktop app and VS Code are covered by the tests but not tried by hand; `d`, `?` and `s` may not work there. Reports are welcome.
 
 ## Install
 
