@@ -51,15 +51,18 @@ The terminal on macOS, with Claude Code 2.1.358. The desktop app and VS Code are
 
 ## Install
 
-Keep this folder where it is after installing, since Claude Code reads the mod from it:
+In Claude Code:
 
 ```
-claude plugin install plan-pane-md --marketplace /path/to/plan-pane-md
+/plugin install plan-pane-md --marketplace alefarendsen/plan-pane-md
 ```
 
 ## Work on it
 
+Clone the repository and install the mod from that folder. Claude Code then reads it from there, so keep the folder where it is.
+
 ```
+claude plugin install plan-pane-md --marketplace /path/to/plan-pane-md
 claude plugin validate .
 claude plugin test .
 ```
