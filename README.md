@@ -26,7 +26,7 @@ It is a changed copy of [plan-pane](https://github.com/jasonfen/claude-plan-pane
 | d | Asks to delete the block. Again takes that back |
 | ? | Asks Claude to explain the block, at once |
 | s | Sends all comments as one prompt, as the Send button does |
-| Enter on Approve, the last button | Sends the prompt `On the plan <path>: approved.` Not while comments wait to be sent |
+| Enter on Approve, the last button | Sends the prompt `On the plan <path>: approved.` and closes the pane; `/plan-pane-md` opens it again. Not while comments wait to be sent |
 | Esc | Takes the keyboard back to the prompt |
 
 Comments reach Claude as one prompt with the file, the line numbers and the quoted blocks. Each quotes at most 20 lines of a longer block.

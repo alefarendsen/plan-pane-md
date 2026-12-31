@@ -385,7 +385,12 @@ async function approve($: Engine) {
   }
   const shown = await read($, file)
   const { drop } = await $.prompt.submit({ text: approvalPrompt(path, shown?.path === path ? shown.approve : null) })
-  await $.ui.toast(drop === undefined ? 'Approval sent to Claude' : `Not approved: ${drop}`)
+  if (drop !== undefined) {
+    await $.ui.toast(`Not approved: ${drop}`)
+    return
+  }
+  await $.ui.toast('Approval sent to Claude')
+  await $.ui.close({ id: PANE })
 }
 
 const buttons = async ($: Engine, path: string | null) =>

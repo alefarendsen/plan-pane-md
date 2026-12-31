@@ -48,6 +48,7 @@ async function start(
   const disk = new Map(Object.entries(files).map(([path, text]) => [path, { text, mtimeMs: 1000 }]))
   const prompts: string[] = []
   const opened: string[] = []
+  const closed: string[] = []
   const focused: string[] = []
   const toasts: string[] = []
   // What the engine says of the pane: null while it is closed.
@@ -77,6 +78,11 @@ async function start(
     seat.pane ??= { isFocused: false }
     return { value: { isPlaced: true } }
   })
+  on('ui.close', (_, e) => {
+    closed.push(e.id)
+    seat.pane = null
+    return { value: undefined }
+  })
   on('ui.focus', { plugin: '*' }, (_, e) => {
     focused.push(e.element ?? '')
     return {}
@@ -104,7 +110,7 @@ async function start(
   await $.session.start({ cwd: '/work/project', surface: 'terminal', isInteractive: true })
   let time = 1000
   const write = (path: string, text: string) => disk.set(path, { text, mtimeMs: (time += 1000) })
-  return { clock, prompts, opened, focused, toasts, seat, refuse, write }
+  return { clock, prompts, opened, closed, focused, toasts, seat, refuse, write }
 }
 
 const run = ($: Engine, args = '') =>
@@ -216,6 +222,32 @@ test('Approve names the file', async ($, on) => {
     await ui.unmount()
   }
   expect(prompts).toEqual(SURFACES.map(() => `On the plan ${PLAN}: approved.`))
+})
+
+test('an approval that was sent closes the pane, and the command brings the file back', async ($, on) => {
+  const { closed, toasts, seat } = await start($, on)
+  await run($)
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: 'approve' })
+  await ui.unmount()
+  expect(closed).toEqual(['plan-md'])
+  expect(toasts).toEqual(['Approval sent to Claude'])
+  await run($)
+  expect(seat.pane === null).toBe(false)
+  const again = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  expect((await rows(again)).length > 0).toBe(true)
+  await again.unmount()
+})
+
+test('an approval that was not sent leaves the pane open', async ($, on) => {
+  const { closed, toasts, refuse } = await start($, on)
+  await run($)
+  refuse.reason = 'busy'
+  const ui = await $.ui.mount({ ...pane(true), surface: 'terminal' })
+  await ui.press({ key: 'approve' })
+  await ui.unmount()
+  expect(closed).toEqual([])
+  expect(toasts).toEqual(['Not approved: busy'])
 })
 
 test('the block with the focus is drawn picked, while the pane has the keyboard', async ($, on) => {
